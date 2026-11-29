@@ -1,0 +1,30 @@
+name: Sync Letterboxd Ratings
+
+on:
+  schedule:
+    - cron: "0 11 * * *" # 12h00 heure de Paris (UTC+1)
+    - cron: "0 22 * * *" # 23h00 heure de Paris (UTC+1)
+  workflow_dispatch: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Sync ratings to Google Sheet
+        env:
+          LETTERBOXD_USER: oni_le_chan
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          SHEET_NAME: LISTES
+          GCP_SA_JSON: ${{ secrets.GCP_SA_JSON }}
+        run: python sync_ratings.py
