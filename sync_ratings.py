@@ -119,15 +119,17 @@ def generer_cles_recherche(raw_title: str, year: str = "") -> list[str]:
 
 
 def extraire_note_10(container) -> int | None:
-    rating_span = container.find("span", class_=re.compile(r"\brating\b"))
-    if rating_span:
-        for cls in rating_span.get("class", []):
+    for el in container.find_all(["span", "p", "div"]):
+        classes = el.get("class", [])
+        for cls in classes:
             m = re.match(r"^rated-(\d{1,2})$", cls)
             if m:
                 val = int(m.group(1))
                 if 1 <= val <= 10:
                     return val
 
+    rating_span = container.find("span", class_=re.compile(r"\brating\b"))
+    if rating_span:
         txt = rating_span.get_text(" ", strip=True)
         full_stars = txt.count("★")
         half_star = 1 if "½" in txt else 0
@@ -138,20 +140,66 @@ def extraire_note_10(container) -> int | None:
     return None
 
 
+def extraire_titre_et_annee(container) -> tuple[str, str]:
+    for attr in ("data-film-name", "data-item-name", "data-item-full-display-name"):
+        if container.has_attr(attr) and container[attr].strip():
+            raw = container[attr].strip()
+            m = re.search(r"\((\d{4})\)\s*$", raw)
+            if m:
+                return re.sub(r"\s*\(\d{4}\)\s*$", "", raw).strip(), m.group(1)
+            return raw, ""
+
+    child_with_attr = container.find(
+        attrs={"data-film-name": True}
+    ) or container.find(attrs={"data-item-name": True})
+    if child_with_attr:
+        raw = (
+            child_with_attr.get("data-film-name")
+            or child_with_attr.get("data-item-name")
+            or ""
+        ).strip()
+        if raw:
+            m = re.search(r"\((\d{4})\)\s*$", raw)
+            if m:
+                return re.sub(r"\s*\(\d{4}\)\s*$", "", raw).strip(), m.group(1)
+            return raw, ""
+
+    img = container.find("img")
+    if img and img.get("alt"):
+        raw = img.get("alt").strip()
+        m = re.search(r"\((\d{4})\)\s*$", raw)
+        if m:
+            return re.sub(r"\s*\(\d{4}\)\s*$", "", raw).strip(), m.group(1)
+        return raw, ""
+
+    return "", ""
+
+
 def recuperer_html_letterboxd(url: str) -> str:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
         context = browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/128.0.0.0 Safari/537.36"
+                "Chrome/131.0.0.0 Safari/537.36"
             ),
-            locale="fr-FR",
+            locale="en-US",
+            viewport={"width": 1366, "height": 900},
+        )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
         page = context.new_page()
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(2500)
+        page.goto(url, wait_until="domcontentloaded", timeout=35000)
+        try:
+            page.wait_for_selector("li.poster-container, li.griditem, div.poster", timeout=10000)
+        except Exception:
+            pass
+        page.wait_for_timeout(3000)
         html = page.content()
         browser.close()
         return html
@@ -163,24 +211,13 @@ def recuperer_notes_letterboxd(username: str) -> dict[str, int]:
     soup = BeautifulSoup(html, "html.parser")
     ratings_by_key: dict[str, int] = {}
 
-    items = soup.select("ul.poster-list li.poster-container, ul.grid li, div.poster")
+    items = soup.select(
+        "ul.poster-list li, ul.grid li, li.poster-container, li.griditem, div.poster"
+    )
     for item in items:
-        img = item.find("img")
-        raw_title = ""
-        if img and img.get("alt"):
-            raw_title = img.get("alt").strip()
-        if not raw_title:
-            poster_div = item.find(attrs={"data-film-name": True})
-            if poster_div:
-                raw_title = poster_div.get("data-film-name", "").strip()
+        raw_title, year = extraire_titre_et_annee(item)
         if not raw_title:
             continue
-
-        year = ""
-        year_match = re.search(r"\((\d{4})\)$", raw_title)
-        if year_match:
-            year = year_match.group(1)
-            raw_title = re.sub(r"\s*\(\d{4}\)$", "", raw_title).strip()
 
         note10 = extraire_note_10(item)
         if note10 is None:
@@ -189,6 +226,10 @@ def recuperer_notes_letterboxd(username: str) -> dict[str, int]:
         for key in generer_cles_recherche(raw_title, year):
             if key not in ratings_by_key:
                 ratings_by_key[key] = note10
+
+    if not ratings_by_key:
+        page_title = soup.title.string.strip() if soup.title and soup.title.string else "sans titre"
+        print(f"Debug : titre page = '{page_title}', éléments détectés = {len(items)}")
 
     return ratings_by_key
 
